@@ -8,11 +8,16 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | Path | Purpose |
 | --- | --- |
 | `create-secret.sh` | Creates/rotates the GitHub App secret the controller reads. Idempotent. |
-| `arc-runner-test/` | Git repo pushed to `oladapooloyede-org/arc-runner-test`. Holds the live validation workflow. |
-| `.github/workflows/arc-smoke-test.yml` | Earlier two-stage smoke test, superseded by the workflow in `arc-runner-test/`. |
+| `scc.yaml` | The `github-arc` SecurityContextConstraint and its ClusterRole. |
+| `values-kubernetes-mode.yaml` | **Live** Helm values for the runner scale set. |
+| `values-novolume.yaml` | Reference only — the `kubernetes-novolume` attempt that fails. Do not apply. |
+| `.github/workflows/arc-smoke-test.yml` | Reference only — earlier two-stage smoke test, kept for comparison. |
 
-`arc-runner-test/` is a self-contained git repo with its own remote; this
-directory is not under version control.
+The validation workflow that actually exercises the runners lives in a separate
+repo: [oladapooloyede-org/arc-runner-test](https://github.com/oladapooloyede-org/arc-runner-test).
+
+The GitHub App private key is **not** in this repo and must never be committed
+(`*.pem` is gitignored). `create-secret.sh` reads it from a path on disk.
 
 ## Current deployment
 
