@@ -1,0 +1,42 @@
+# Smoke test for the ARC runner scale set on OpenShift.
+#
+# Push this to any repository in the oladapooloyede-org organization and
+# trigger it from the Actions tab (Run workflow).
+#
+# Both jobs declare `container:` because the scale set runs with
+# ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true -- a job without one is rejected
+# with "Jobs without a job container are forbidden on this runner".
+name: ARC Smoke Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  # Stage 1: no checkout, no actions. Proves the pod schedules under the
+  # custom SCC and the container hook can start a workflow pod.
+  hello:
+    runs-on: arc-runners
+    container:
+      image: ubuntu:24.04
+    steps:
+      - name: Report identity
+        run: |
+          echo "runner pod : ${ACTIONS_RUNNER_POD_NAME:-unknown}"
+          echo "uid/gid    : $(id -u)/$(id -g)"
+          echo "os         : $(cat /etc/os-release | grep PRETTY_NAME)"
+
+  # Stage 2: exercises actions/checkout, which is where the novolume
+  # container hook does its workspace copy. If stage 1 passes and this
+  # fails, the problem is the hook, not the SCC.
+  checkout:
+    runs-on: arc-runners
+    needs: hello
+    container:
+      image: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: List repository contents
+        run: |
+          echo "workspace: $GITHUB_WORKSPACE"
+          ls -la "$GITHUB_WORKSPACE"

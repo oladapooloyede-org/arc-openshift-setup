@@ -1,0 +1,8 @@
+# GitHub App private keys -- never commit these.
+*.pem
+*.key
+
+# arc-runner-test is its own git repository with its own remote.
+arc-runner-test/
+
+.DS_Store

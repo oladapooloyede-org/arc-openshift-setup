@@ -1,0 +1,78 @@
+# SecurityContextConstraint for ARC runner pods AND the workflow pods that the
+# container hook creates on their behalf.
+#
+# Two distinct gids are in play, which is why both are allowed below:
+#   123  - the runner pod (gid baked into ghcr.io/actions/actions-runner)
+#   1001 - the workflow pod, which the hook stamps with fsGroup == the uid
+#
+# Allowing only 123 makes the runner start fine but every job fail with:
+#   pods "...-workflow" is forbidden: unable to validate against any security
+#   context constraint: provider github-arc: .spec.securityContext.fsGroup:
+#   Invalid value: [1001]: 1001 is not an allowed group
+#
+# Apply with:
+#   oc apply -f scc.yaml
+---
+kind: SecurityContextConstraints
+apiVersion: security.openshift.io/v1
+metadata:
+  name: github-arc
+  annotations:
+    kubernetes.io/description: >-
+      Based on restricted-v2. Pins uid 1001 and permits gid 123 (runner pod)
+      and gid 1001 (hook-created workflow pod).
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: true
+allowPrivilegedContainer: false
+allowedCapabilities: null
+defaultAddCapabilities: null
+requiredDropCapabilities:
+  - KILL
+  - MKNOD
+  - SETUID
+  - SETGID
+runAsUser:
+  type: MustRunAs
+  uid: 1001
+fsGroup:
+  type: MustRunAs
+  ranges:
+    - min: 123
+      max: 123
+    - min: 1001
+      max: 1001
+supplementalGroups:
+  type: MustRunAs
+  ranges:
+    - min: 123
+      max: 123
+    - min: 1001
+      max: 1001
+seLinuxContext:
+  type: MustRunAs
+readOnlyRootFilesystem: false
+users: []
+groups: []
+volumes:
+  - configMap
+  - csi
+  - downwardAPI
+  - emptyDir
+  - ephemeral
+  - persistentVolumeClaim
+  - projected
+  - secret
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system:openshift:scc:github-arc
+rules:
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [github-arc]
+    verbs: [use]

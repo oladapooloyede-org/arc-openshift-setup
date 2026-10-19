@@ -1,0 +1,60 @@
+# Fallback from containerMode.type: kubernetes-novolume to: kubernetes
+#
+# novolume (new in chart 0.15.0) fails here inside the container hook with
+# "Executing the custom container implementation failed" -- see
+# https://github.com/actions/runner-container-hooks/issues/423
+#
+# Classic kubernetes mode is the long-standing, Red Hat-documented path. It
+# needs an RWX work volume; this cluster has CephFS, which provides it.
+#
+# Apply with:
+#   helm upgrade arc-runners -n arc-runners \
+#     -f values-kubernetes-mode.yaml \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+---
+githubConfigUrl: https://github.com/oladapooloyede-org
+githubConfigSecret: arc-github-app
+
+# Warm pool. Runners stay ephemeral -- each still takes exactly one job and is
+# destroyed -- but the listener immediately replaces them, so this many idle
+# pods (with their CephFS PVCs already bound) are always waiting. That removes
+# the ~20s cold start of pod scheduling + Immediate-binding volume provisioning.
+minRunners: 2
+maxRunners: 20
+
+containerMode:
+  type: kubernetes
+  kubernetesModeWorkVolumeClaim:
+    accessModes: ["ReadWriteMany"]
+    storageClassName: ocs-external-storagecluster-cephfs
+    resources:
+      requests:
+        storage: 5Gi
+
+controllerServiceAccount:
+  # NOTE the -1 suffix. The controller Deployment is named
+  # arc-system-gha-rs-controller but it RUNS AS arc-system-gha-rs-controller-1.
+  # This value is what the runner chart puts in the arc-runners-gha-rs-manager
+  # RoleBinding subject; get it wrong and the controller cannot read secrets in
+  # this namespace, so EphemeralRunners are created but pods never are.
+  # Verify with:
+  #   oc get deploy -n arc-system -o jsonpath='{.items[*].spec.template.spec.serviceAccountName}'
+  name: arc-system-gha-rs-controller-1
+  namespace: arc-system
+
+template:
+  spec:
+    securityContext:
+      # Permitted by the github-arc SCC alongside 1001.
+      fsGroup: 123
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 123

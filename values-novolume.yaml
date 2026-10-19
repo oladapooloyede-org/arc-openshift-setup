@@ -1,0 +1,34 @@
+# DOES NOT WORK ON THIS CLUSTER -- kept for reference only.
+#
+# This was the first attempt, using containerMode: kubernetes-novolume
+# (new in chart 0.15.0). Runner pods start, but every job dies inside the
+# container hook with the generic:
+#
+#   Run '/home/runner/k8s-novolume/index.js'
+#   Error: Executing the custom container implementation failed.
+#
+# See https://github.com/actions/runner-container-hooks/issues/423
+#
+# The live configuration is values-kubernetes-mode.yaml. Do not apply this one.
+---
+githubConfigUrl: https://github.com/oladapooloyede-org
+githubConfigSecret: arc-github-app
+minRunners: 0
+maxRunners: 20
+containerMode:
+  type: kubernetes-novolume
+controllerServiceAccount:
+  name: arc-system-gha-rs-controller-1
+  namespace: arc-system
+template:
+  spec:
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: { drop: [ALL] }
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 123
