@@ -31,30 +31,93 @@ The GitHub App private key is **not** in this repo and must never be committed
 | Scaling | `minRunners: 2` (warm pool), `maxRunners: 20` |
 | Helm revision | 4 — values in `values-kubernetes-mode.yaml` |
 | Runner SA | `arc-runners-gha-rs-kube-mode` |
-| SCC | custom `github-arc`, pins uid 1001 / gid 123 |
+| SCC | custom `github-arc`, pins uid 1001, allows gid 123 and 1001 |
+| Controller SA | `arc-system-gha-rs-controller-1` (note the `-1`) |
 | Auth | GitHub App 5384273, installation 173114391 |
 
 ## Rebuild from scratch
 
-1. Apply the `github-arc` SCC and the `system:openshift:scc:github-arc` ClusterRole.
-2. Install the controller:
-   ```bash
-   helm install arc-system -n arc-system --create-namespace \
-     --set serviceAccount.name=arc-system-gha-rs-controller \
-     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
-   ```
-3. Install the scale set with `values.yaml` (`containerMode.type: kubernetes-novolume`,
-   `githubConfigSecret: arc-github-app`, runner securityContext 1001/123).
-4. Bind the SCC to the runner service account:
-   ```bash
-   oc policy add-role-to-user system:openshift:scc:github-arc \
-     -z arc-runners-gha-rs-kube-mode -n arc-runners
-   ```
-5. Run `./create-secret.sh`.
+Order matters: the SCC must exist before any runner pod is created, and the
+runner ServiceAccount referenced in step 4 only exists after step 3.
 
-Step 5 is the one that was missed originally: without the secret the controller
-cannot register the scale set with GitHub, so the `AutoscalingRunnerSet` sits in
-`Pending` with no listener and no events.
+**1. SCC and ClusterRole** (needs cluster-admin):
+
+```bash
+oc apply -f scc.yaml
+```
+
+**2. Controller:**
+
+```bash
+helm install arc-system -n arc-system --create-namespace \
+  --set serviceAccount.name=arc-system-gha-rs-controller \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+```
+
+Now check which ServiceAccount the controller *actually* runs as. On this
+cluster it came out as `arc-system-gha-rs-controller-1` despite the name passed
+above — the Deployment name and the ServiceAccount name differ:
+
+```bash
+oc get deploy -n arc-system \
+  -o jsonpath='{.items[*].spec.template.spec.serviceAccountName}'
+```
+
+Put that exact string into `values-kubernetes-mode.yaml` under
+`controllerServiceAccount.name` before continuing. If it is wrong, the runner
+chart writes the wrong subject into the `arc-runners-gha-rs-manager`
+RoleBinding, and the controller silently cannot read secrets in `arc-runners`:
+EphemeralRunners get created but pods never do.
+
+**3. Runner scale set:**
+
+```bash
+helm install arc-runners -n arc-runners --create-namespace \
+  -f values-kubernetes-mode.yaml \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+```
+
+The release name is the `runs-on` label, so this is what makes
+`runs-on: arc-runners` resolve.
+
+**4. Bind the SCC to the runner ServiceAccount** (created by step 3):
+
+```bash
+oc policy add-role-to-user system:openshift:scc:github-arc \
+  -z arc-runners-gha-rs-kube-mode -n arc-runners
+```
+
+**5. GitHub App credentials:**
+
+```bash
+./create-secret.sh
+```
+
+Easy to forget, and the failure is opaque: without the secret the controller
+cannot register the scale set with GitHub, so the `AutoscalingRunnerSet` sits
+in `Pending` with no listener and no events.
+
+**6. Verify:**
+
+```bash
+oc get autoscalingrunnerset -n arc-runners   # PHASE should be Running
+oc get pods -n arc-system                    # controller + listener pods
+oc get pods -n arc-runners                   # minRunners warm pods
+```
+
+## Changing the configuration
+
+Edit `values-kubernetes-mode.yaml`, then re-apply with `upgrade` (same chart
+version, so no reinstall needed):
+
+```bash
+helm upgrade arc-runners -n arc-runners \
+  -f values-kubernetes-mode.yaml \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+```
+
+Minor *chart* version bumps are different — those can change CRDs and may
+require uninstall/reinstall rather than upgrade.
 
 ## Notes
 
