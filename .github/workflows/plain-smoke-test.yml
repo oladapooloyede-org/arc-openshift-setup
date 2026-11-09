@@ -1,0 +1,160 @@
+# Smoke test for the plain-Deployment runners in plain-deployment/ (no ARC).
+#
+# Trigger from Actions -> Plain Runner Smoke Test -> Run workflow, and watch:
+#   oc get pods -n gh-runners -w
+#   oc logs -n gh-runners deploy/gh-runner -c runner -f
+#
+# No job declares `container:`. These runners have no Docker and no container
+# hook, so steps run directly in the actions-runner image as uid 1001.
+#
+# Re-registration check: this workflow queues more jobs (5) than the
+# Deployment has replicas (2), so at least one pod has to take a second job.
+# If the run hangs with jobs stuck in "Queued" after the first two finish,
+# runner.sh is not re-registering after its --ephemeral job. Check the runner
+# container logs. If you scale above 5 replicas, this check proves nothing.
+name: Plain Runner Smoke Test
+
+on:
+  workflow_dispatch:
+
+env:
+  EXPECTED_UID: "1001"
+  EXPECTED_GID: "123"
+  RUNNER_PREFIX: gh-runner-
+
+jobs:
+  # 1. A pod is admitted under the github-arc SCC, registered, and picks up work.
+  identity:
+    name: Identity and security
+    runs-on: [self-hosted, openshift-plain]
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.who.outputs.runner }}
+    steps:
+      - name: Runner and user identity
+        id: who
+        run: |
+          echo "runner name : $RUNNER_NAME"
+          echo "hostname    : $(hostname)"
+          echo "uid / gid   : $(id -u) / $(id -g)"
+          echo "groups      : $(id -G)"
+          echo "os          : $(. /etc/os-release && echo "$PRETTY_NAME")"
+          echo "arch / cpus : $(uname -m) / $(nproc)"
+          echo "runner=$RUNNER_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Assert runner is a gh-runner pod
+        run: |
+          case "$RUNNER_NAME" in
+            "$RUNNER_PREFIX"*) echo "ok: $RUNNER_NAME" ;;
+            *) echo "::error::job landed on '$RUNNER_NAME', not a plain-Deployment runner (label collision?)"; exit 1 ;;
+          esac
+
+      - name: Assert SCC-pinned uid/gid
+        run: |
+          fail=0
+          [ "$(id -u)" = "$EXPECTED_UID" ] || { echo "::error::uid $(id -u), expected $EXPECTED_UID"; fail=1; }
+          [ "$(id -g)" = "$EXPECTED_GID" ] || { echo "::error::gid $(id -g), expected $EXPECTED_GID"; fail=1; }
+          exit $fail
+
+      - name: Assert no Kubernetes API credentials in the pod
+        run: |
+          sa=/var/run/secrets/kubernetes.io/serviceaccount
+          if [ -e "$sa/token" ]; then
+            echo "::error::ServiceAccount token is mounted at $sa -- automountServiceAccountToken should be false"
+            exit 1
+          fi
+          echo "ok: no ServiceAccount token mounted"
+
+      - name: Outbound network
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' https://api.github.com)
+          echo "api.github.com -> $code"
+          [ "$code" = 200 ]
+
+      - name: Report Docker availability (expected absent)
+        run: |
+          if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+            echo "::warning::a Docker daemon is reachable -- unexpected for this setup"
+          else
+            echo "ok: no Docker daemon (use Buildah/Kaniko for image builds)"
+          fi
+
+  # 2. Run as many jobs at once as there are replicas, to check that both
+  #    replicas are registered and take jobs. Add shards if you scale up.
+  parallel:
+    name: Parallel ${{ matrix.shard }}
+    runs-on: [self-hosted, openshift-plain]
+    needs: identity
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Hold the runner so jobs overlap
+        run: |
+          echo "shard ${{ matrix.shard }} on $RUNNER_NAME"
+          sleep 30
+          echo "shard ${{ matrix.shard }} done"
+
+  # 3. actions/checkout and workspace read/write as uid 1001.
+  #    Also leaves a marker in the workspace and in /tmp for job 4 to look for.
+  checkout:
+    name: Checkout and leave markers
+    runs-on: [self-hosted, openshift-plain]
+    needs: identity
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.mark.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect the workspace
+        run: |
+          echo "workspace: $GITHUB_WORKSPACE"
+          ls -la "$GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/plain-deployment/deployment.yaml"
+
+      - name: Write a build artifact
+        run: |
+          mkdir -p out
+          echo "built on $RUNNER_NAME at $(date -u)" > out/build.txt
+          cat out/build.txt
+
+      - name: Leave markers for the next job
+        id: mark
+        run: |
+          echo "$GITHUB_RUN_ID" > "$(dirname "$GITHUB_WORKSPACE")/smoke-marker"
+          echo "$GITHUB_RUN_ID" > /tmp/smoke-marker
+          echo "runner=$RUNNER_NAME" >> "$GITHUB_OUTPUT"
+
+  # 4. Between jobs, runner.sh should wipe _work. /tmp is expected to survive
+  #    on the same pod (documented caveat), so a leftover there is a warning,
+  #    not a failure.
+  wipe:
+    name: Work dir wiped between jobs
+    runs-on: [self-hosted, openshift-plain]
+    needs: checkout
+    timeout-minutes: 5
+    env:
+      PREV_RUNNER: ${{ needs.checkout.outputs.runner }}
+    steps:
+      - name: Check for markers from the previous job
+        run: |
+          echo "previous job ran on : $PREV_RUNNER"
+          echo "this job runs on    : $RUNNER_NAME"
+          if [ "$PREV_RUNNER" = "$RUNNER_NAME" ]; then
+            echo "same pod reused -- wipe check is meaningful"
+          else
+            echo "::notice::different pod from the checkout job; the wipe check passes trivially. Re-run with replicas=1 for a strict check."
+          fi
+
+          if [ -e "$(dirname "$GITHUB_WORKSPACE")/smoke-marker" ]; then
+            echo "::error::_work was not wiped: found marker from run $(cat "$(dirname "$GITHUB_WORKSPACE")/smoke-marker")"
+            exit 1
+          fi
+          echo "ok: _work is clean"
+
+          if [ "$(cat /tmp/smoke-marker 2>/dev/null)" = "$GITHUB_RUN_ID" ]; then
+            echo "::warning::/tmp persists between jobs on the same pod (expected; see README caveats)"
+          fi
