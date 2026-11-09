@@ -11,6 +11,8 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `scc.yaml` | The `github-arc` SecurityContextConstraint and its ClusterRole. |
 | `values-kubernetes-mode.yaml` | **Live** Helm values for the runner scale set. |
 | `values-novolume.yaml` | Reference only — the `kubernetes-novolume` attempt that fails. Do not apply. |
+| `plain-deployment/` | Alternative: plain Kubernetes Deployment of runners, no ARC. See [below](#alternative-plain-deployment-no-arc). |
+| `.github/workflows/plain-smoke-test.yml` | Smoke test for the plain-Deployment runners (manual trigger). |
 | `.github/workflows/arc-smoke-test.yml` | Reference only — earlier two-stage smoke test, kept for comparison. |
 
 The validation workflow that actually exercises the runners lives in a separate
@@ -118,6 +120,138 @@ helm upgrade arc-runners -n arc-runners \
 
 Minor *chart* version bumps are different — those can change CRDs and may
 require uninstall/reinstall rather than upgrade.
+
+## Alternative: plain Deployment (no ARC)
+
+`plain-deployment/` runs self-hosted runners as an ordinary Deployment, with no
+controller, CRDs or Helm. Use it when ARC can't be installed (no cluster-admin
+for CRDs) or you want the simplest possible setup. ARC remains the primary path;
+the two can run side by side.
+
+How it works: each pod has two containers sharing an in-memory `emptyDir`.
+
+- `token-refresher` (UBI 9) signs a JWT with the GitHub App key, swaps it for
+  an installation token, then mints an org **registration** token and
+  **removal** token. It does this every 30 min; the tokens last 1 hour.
+- `runner` (`ghcr.io/actions/actions-runner`) registers with `--ephemeral`,
+  runs one job, deletes `_work` and the registration files, then registers
+  again. A `preStop` hook removes the runner from GitHub when the pod is
+  deleted.
+
+It reuses the GitHub App, the `arc-github-app` secret layout and the
+`github-arc` SCC. The App permissions are the same as for ARC.
+
+| | ARC (`arc-runners`) | Plain Deployment (`gh-runners`) |
+| --- | --- | --- |
+| `runs-on` | `arc-runners` | `[self-hosted, openshift-plain]` |
+| Scaling | autoscaled on queued jobs, 2–20 | fixed `replicas`, scale by hand |
+| Isolation | new pod + PVC per job | same pod is reused; only `_work` is wiped between jobs |
+| Job `container:` | required | **not supported** (no Docker, no container hook) |
+| Runner K8s API access | via container hook | none (`automountServiceAccountToken: false`) |
+
+### Deploy
+
+**1. SCC** (needs cluster-admin; skip if ARC is already installed):
+
+```bash
+oc apply -f scc.yaml
+```
+
+**2. Namespace and GitHub App secret.** The secret must exist before the
+pods start, or they wait in `ContainerCreating`:
+
+```bash
+oc apply -f plain-deployment/namespace.yaml
+NAMESPACE=gh-runners WAIT_FOR_ARS=0 ./create-secret.sh
+```
+
+**3. ServiceAccount, SCC binding, scripts ConfigMap and Deployment:**
+
+```bash
+oc apply -k plain-deployment/
+```
+
+`rbac.yaml` binds `system:openshift:scc:github-arc` to the `gh-runner`
+ServiceAccount, the same thing `oc policy add-role-to-user` does. The
+RoleBinding and the Deployment go in together, so the pods are admitted under
+`github-arc` the first time.
+
+**4. Verify:**
+
+```bash
+oc get pods -n gh-runners                          # 2/2 Running per replica
+oc logs -n gh-runners deploy/gh-runner -c token-refresher   # "tokens refreshed"
+oc logs -n gh-runners deploy/gh-runner -c runner            # "Listening for Jobs"
+```
+
+The runners should appear under org **Settings → Actions → Runners**, named
+after their pods.
+
+Then run **Actions → Plain Runner Smoke Test → Run workflow** in this repo
+(`.github/workflows/plain-smoke-test.yml`). It checks that:
+
+| Job | Validates |
+| --- | --- |
+| `identity` | The job landed on a `gh-runner-*` pod. uid/gid are 1001/123 (SCC), no ServiceAccount token is mounted, and outbound HTTPS works. |
+| `parallel` | 2 overlapping jobs, so both replicas take work. |
+| `checkout` | `actions/checkout@v4` and workspace writes as uid 1001. |
+| `wipe` | `_work` is empty when the next job starts. Leftovers in `/tmp` only raise a warning. |
+
+That is 5 jobs on 2 replicas, so at least one pod has to take a second job.
+If jobs sit in **Queued** after the first two finish, the re-register loop in
+`runner.sh` is broken. The `wipe` check is only strict when it lands on the
+same pod as `checkout`. Run it with `--replicas=1` to force that.
+
+**5. Use it in a workflow.** Jobs run directly in the runner container, so
+leave out `container:`:
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, openshift-plain]
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh
+```
+
+### Operate
+
+```bash
+# Scale
+oc scale deploy/gh-runner -n gh-runners --replicas=5
+
+# Change org, labels, group, resources: edit plain-deployment/deployment.yaml, then
+oc apply -k plain-deployment/
+# Script changes create a new ConfigMap name (kustomize hash suffix), which
+# rolls the pods automatically.
+
+# Rotate the GitHub App key
+NAMESPACE=gh-runners WAIT_FOR_ARS=0 PRIVATE_KEY=/path/to/new.pem ./create-secret.sh
+oc rollout restart deploy/gh-runner -n gh-runners
+
+# Tear down (preStop deregisters each runner)
+oc delete -k plain-deployment/
+```
+
+### Caveats
+
+- **Not isolated per job.** Only `_work` is wiped between jobs. Anything a
+  job writes elsewhere (`/tmp`, `~/.cache`, the tool cache) is still there for
+  the next job on that pod. Use ARC if jobs need a clean pod each time. The
+  pod is reused because the kubelet applies CrashLoopBackOff to every
+  container restart, exit 0 included, so exiting after each job would leave
+  pods in backoff for up to 5 minutes.
+- **No autoscaling.** Idle replicas cost their resource requests the whole
+  time. You can put a KEDA `ScaledObject` (`github-runner` scaler) on the
+  Deployment, but scale-down may then kill a pod that is mid-job.
+- **Scale-down and rollouts can interrupt a job.** `preStop` deregisters the
+  runner, and a running job gets up to `terminationGracePeriodSeconds` (300s)
+  to finish before it is killed.
+- If a pod is force-deleted and `preStop` doesn't run, it leaves an offline
+  runner behind. GitHub removes offline ephemeral runners on its own after
+  about a day, or you can remove them in the UI.
+- Same SCC limits as ARC: uid 1001, no `apt-get`/`dnf install`, no
+  `docker build`.
 
 ## Notes
 

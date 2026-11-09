@@ -1,0 +1,93 @@
+# Each replica is one long-lived pod hosting one runner. The runner registers
+# with --ephemeral, takes exactly one job, then runner.sh wipes the work dir and
+# re-registers inside the same pod (see runner.sh for why the pod is reused).
+#
+# Two containers share an emptyDir:
+#   token-refresher  mints a fresh org registration/removal token from the
+#                    GitHub App every 30 min (tokens are valid for 1 hour)
+#   runner           reads the token each time it (re-)registers
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gh-runner
+  labels:
+    app: gh-runner
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: gh-runner
+  template:
+    metadata:
+      labels:
+        app: gh-runner
+    spec:
+      serviceAccountName: gh-runner
+      automountServiceAccountToken: false
+      # Room for an in-flight job to finish after preStop deregisters the runner.
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 123
+      containers:
+        - name: token-refresher
+          image: registry.access.redhat.com/ubi9/ubi:latest
+          command: ["/bin/bash", "/scripts/token-refresher.sh"]
+          env:
+            - name: GITHUB_ORG
+              value: oladapooloyede-org
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            runAsUser: 1001
+            runAsGroup: 123
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: github-app, mountPath: /etc/github-app, readOnly: true }
+            - { name: shared, mountPath: /shared }
+
+        - name: runner
+          image: ghcr.io/actions/actions-runner:latest
+          command: ["/bin/bash", "/scripts/runner.sh"]
+          env:
+            - name: GITHUB_ORG
+              value: oladapooloyede-org
+            # Added on top of the automatic self-hosted, Linux, X64 labels.
+            - name: RUNNER_LABELS
+              value: openshift-plain
+            - name: RUNNER_GROUP
+              value: Default
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            runAsUser: 1001
+            runAsGroup: 123
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/bash", "/scripts/runner.sh", "deregister"]
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: shared, mountPath: /shared }
+
+      volumes:
+        - name: scripts
+          configMap:
+            name: gh-runner-scripts
+        - name: github-app
+          secret:
+            # Same keys create-secret.sh writes for ARC.
+            secretName: arc-github-app
+            defaultMode: 0440
+        - name: shared
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

@@ -1,0 +1,22 @@
+# The runner pods talk only to GitHub, never to the Kubernetes API, so the
+# ServiceAccount gets no Roles -- just permission to use the github-arc SCC
+# (defined in ../scc.yaml), which pins uid 1001 and allows gid 123.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gh-runner
+automountServiceAccountToken: false
+---
+# Declarative equivalent of:
+#   oc policy add-role-to-user system:openshift:scc:github-arc -z gh-runner -n gh-runners
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gh-runner-scc-github-arc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:github-arc
+subjects:
+  - kind: ServiceAccount
+    name: gh-runner

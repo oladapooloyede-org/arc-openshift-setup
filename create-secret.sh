@@ -9,6 +9,7 @@
 # Usage:
 #   ./create-secret.sh
 #   PRIVATE_KEY=/path/to/app.pem ./create-secret.sh
+#   NAMESPACE=gh-runners WAIT_FOR_ARS=0 ./create-secret.sh   # plain-Deployment runners
 #
 set -euo pipefail
 
@@ -17,6 +18,7 @@ RUNNER_SET="${RUNNER_SET:-arc-runners}"
 SECRET_NAME="${SECRET_NAME:-arc-github-app}"
 APP_ID="${APP_ID:-5384273}"
 INSTALLATION_ID="${INSTALLATION_ID:-173114391}"
+WAIT_FOR_ARS="${WAIT_FOR_ARS:-1}"
 PRIVATE_KEY="${PRIVATE_KEY:-$HOME/Downloads/arc-openshift-runners.2026-10-19.private-key.pem}"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -46,6 +48,8 @@ oc create secret generic "$SECRET_NAME" \
   --from-literal=github_app_installation_id="$INSTALLATION_ID" \
   --from-file=github_app_private_key="$PRIVATE_KEY" \
   --dry-run=client -o yaml | oc apply -f -
+
+[ "$WAIT_FOR_ARS" = 1 ] || exit 0
 
 echo
 echo "waiting for the AutoscalingRunnerSet to leave Pending (up to 120s)..."

@@ -1,0 +1,18 @@
+# Plain-Deployment self-hosted runners (no ARC controller).
+#
+# Apply with:
+#   oc apply -k plain-deployment/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gh-runners
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - deployment.yaml
+
+configMapGenerator:
+  - name: gh-runner-scripts
+    files:
+      - runner.sh
+      - token-refresher.sh
