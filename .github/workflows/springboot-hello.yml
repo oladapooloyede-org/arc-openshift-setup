@@ -1,0 +1,135 @@
+# Build, test and deploy the Spring Boot hello-world app on the ARC runners.
+#
+# Caching: runners are ephemeral, so the Maven repository lives on the
+# persistent arc-build-cache PVC, mounted at /cache in every workflow pod by
+# the container hook template (build-cache.yaml). The first run downloads
+# Spring Boot and the Maven plugins; later runs resolve them from the volume.
+#
+# Every job declares `container:` because the scale set runs with
+# ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true.
+#
+# Required secrets (see deploy/deployer-rbac.yaml):
+#   OPENSHIFT_SERVER, OPENSHIFT_TOKEN
+name: Spring Boot Hello World
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - springboot-hello/**
+      - deploy/**
+      - .github/workflows/springboot-hello.yml
+  pull_request:
+    paths:
+      - springboot-hello/**
+      - deploy/**
+      - .github/workflows/springboot-hello.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_REPO: /cache/m2/repository
+
+jobs:
+  build:
+    runs-on: arc-runners
+    container:
+      image: maven:3.9-eclipse-temurin-21
+    defaults:
+      run:
+        working-directory: springboot-hello
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check cache volume
+        run: |
+          if [ ! -d /cache ] || [ ! -w /cache ]; then
+            echo "::error::/cache is not mounted or not writable. Apply build-cache.yaml and helm upgrade with values-kubernetes-mode.yaml."
+            exit 1
+          fi
+          mkdir -p "$MAVEN_REPO"
+          echo "Maven cache before build: $(du -sh "$MAVEN_REPO" | cut -f1)"
+
+      # user.home is set explicitly because uid 1001 has no passwd entry in
+      # the image, so the JVM would otherwise report it as "?".
+      - name: Build and test
+        run: |
+          export MAVEN_OPTS="-Duser.home=$HOME"
+          mvn -Dmaven.repo.local="$MAVEN_REPO" verify
+
+      - name: Report cache size
+        if: always()
+        run: |
+          echo "Maven cache after build: $(du -sh "$MAVEN_REPO" | cut -f1)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: springboot-hello/target/app.jar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: arc-runners
+    container:
+      image: quay.io/openshift/origin-cli:4.16
+    # One rollout at a time; queue rather than cancel a deploy mid-flight.
+    concurrency:
+      group: springboot-hello-deploy
+      cancel-in-progress: false
+    env:
+      NAMESPACE: hello-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: build-context
+
+      - name: Log in to OpenShift
+        env:
+          OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+          OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+        run: |
+          if [ -z "$OPENSHIFT_SERVER" ] || [ -z "$OPENSHIFT_TOKEN" ]; then
+            echo "::error::OPENSHIFT_SERVER and OPENSHIFT_TOKEN secrets are required. See deploy/deployer-rbac.yaml."
+            exit 1
+          fi
+          oc login --server="$OPENSHIFT_SERVER" --token="$OPENSHIFT_TOKEN" >/dev/null
+          oc project "$NAMESPACE"
+
+      - name: Apply static resources
+        run: oc apply -n "$NAMESPACE" -f deploy/hello-app.yaml
+
+      - name: Build image on cluster
+        run: |
+          cp deploy/Dockerfile build-context/
+          oc start-build hello -n "$NAMESPACE" --from-dir=build-context --follow --wait
+
+      - name: Roll out
+        run: |
+          IMAGE="$(oc get istag hello:latest -n "$NAMESPACE" -o jsonpath='{.image.dockerImageReference}')"
+          echo "Deploying $IMAGE"
+          sed "s|__IMAGE__|$IMAGE|" deploy/hello-deployment.yaml | oc apply -n "$NAMESPACE" -f -
+          oc rollout status deploy/hello -n "$NAMESPACE" --timeout=300s
+
+      - name: Smoke test
+        run: |
+          HOST="$(oc get route hello -n "$NAMESPACE" -o jsonpath='{.spec.host}')"
+          echo "URL: https://$HOST"
+          echo "### Deployed to https://$HOST" >> "$GITHUB_STEP_SUMMARY"
+          for _ in $(seq 1 10); do
+            body="$(curl -fsSk "https://$HOST/" || true)"
+            if [ "$body" = "Hello, World!" ]; then
+              echo "Response: $body"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::https://$HOST/ did not return 'Hello, World!'"
+          exit 1
