@@ -1,0 +1,35 @@
+# Persistent /cache volume for the PAT instance's workflow pods -- same design
+# as ../../../build-cache.yaml (see there for details). PVCs are namespaced,
+# so this is a separate cache from the arc-runners one.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: arc-build-cache
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ocs-external-storagecluster-cephfs
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arc-hook-template
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+data:
+  workflow-pod.yaml: |
+    spec:
+      containers:
+        - name: $job
+          volumeMounts:
+            - name: build-cache
+              mountPath: /cache
+      volumes:
+        - name: build-cache
+          persistentVolumeClaim:
+            claimName: arc-build-cache

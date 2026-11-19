@@ -1,0 +1,61 @@
+# Second ARC instance, authenticated with a GitHub PAT instead of the App.
+#
+#   controller : arc-system-pat   (release arc-system-pat)
+#   runners    : arc-runners-pat  (release arc-runners-pat, runs-on label)
+#
+# Managed by GitOps (gitops/apps/arc-system-pat.yaml, arc-runners-pat.yaml).
+# The PAT Secret is not in git -- create it with ./create-pat-secret.sh.
+#
+# Same runner pod shape as values-kubernetes-mode.yaml: kubernetes container
+# mode on CephFS, uid 1001 under the github-arc SCC, /cache build volume.
+---
+githubConfigUrl: https://github.com/oladapooloyede-org
+# Secret with a single key, github_token.
+githubConfigSecret: arc-github-pat
+
+runnerScaleSetName: arc-runners-pat
+
+# Scale from zero: no idle pods, ~20s cold start for the first job.
+minRunners: 0
+maxRunners: 10
+
+containerMode:
+  type: kubernetes
+  kubernetesModeWorkVolumeClaim:
+    accessModes: ["ReadWriteMany"]
+    storageClassName: ocs-external-storagecluster-cephfs
+    resources:
+      requests:
+        storage: 5Gi
+
+controllerServiceAccount:
+  # The PAT instance's own controller (watchSingleNamespace: arc-runners-pat).
+  name: arc-system-pat-gha-rs-controller
+  namespace: arc-system-pat
+
+template:
+  spec:
+    securityContext:
+      fsGroup: 123
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 123
+        env:
+          - name: ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE
+            value: /home/runner/pod-templates/workflow-pod.yaml
+        volumeMounts:
+          - name: hook-template
+            mountPath: /home/runner/pod-templates
+            readOnly: true
+    volumes:
+      - name: hook-template
+        configMap:
+          name: arc-hook-template

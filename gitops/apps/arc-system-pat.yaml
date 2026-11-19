@@ -1,0 +1,47 @@
+# Controller for the PAT-authenticated ARC instance.
+#
+# Two ARC controllers on one cluster must each watch a single namespace, or
+# both reconcile every AutoscalingRunnerSet. This one watches arc-runners-pat;
+# arc-system watches arc-runners (see arc-system.yaml).
+#
+# CRDs are skipped: arc-system already installs them (same chart version),
+# and two Applications owning the same CRDs would fight.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-system-pat
+  namespace: openshift-gitops
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  sources:
+    - repoURL: ghcr.io/actions/actions-runner-controller-charts
+      chart: gha-runner-scale-set-controller
+      # Keep in step with arc-system.yaml -- the CRDs come from that app.
+      targetRevision: 0.15.1
+      helm:
+        releaseName: arc-system-pat
+        skipCrds: true
+        valuesObject:
+          serviceAccount:
+            # Must equal controllerServiceAccount.name in values-pat.yaml.
+            name: arc-system-pat-gha-rs-controller
+          flags:
+            watchSingleNamespace: arc-runners-pat
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      path: gitops/manifests/arc-system-pat
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: arc-system-pat
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}

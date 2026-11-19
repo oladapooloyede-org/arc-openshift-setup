@@ -11,7 +11,8 @@
 #   4. create a read-only deploy key for this private repo and register it
 #   5. apply the root app (gitops/bootstrap/root-app.yaml)
 #   6. create the arc-github-app Secret in arc-runners and gh-runners
-#      (via ../create-secret.sh) -- the one thing that never goes into git
+#      (via ../create-secret.sh) and the arc-github-pat Secret in
+#      arc-runners-pat (via ../create-pat-secret.sh) -- never stored in git
 #
 # Needs: cluster-admin (oc), gh logged in with admin on the repo, ssh-keygen.
 #
@@ -100,6 +101,17 @@ for ns in arc-runners gh-runners; do
     NAMESPACE="$ns" WAIT_FOR_ARS="$wait_ars" "$ROOT/create-secret.sh"
   fi
 done
+
+# PAT instance. Prompts for the PAT unless GITHUB_PAT is set; skipped (with a
+# reminder) when neither is possible, e.g. in CI.
+wait_until 300 "namespace arc-runners-pat" oc get namespace arc-runners-pat
+if oc get secret arc-github-pat -n arc-runners-pat >/dev/null 2>&1; then
+  echo "arc-runners-pat: arc-github-pat already exists; keeping it"
+elif [ -n "${GITHUB_PAT:-}" ] || [ -t 0 ]; then
+  "$ROOT/create-pat-secret.sh"
+else
+  echo "arc-runners-pat: no PAT available -- run ./create-pat-secret.sh later"
+fi
 
 step "Status"
 oc get applications.argoproj.io -n "$ARGO_NS"

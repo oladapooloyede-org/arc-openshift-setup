@@ -10,6 +10,8 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `create-secret.sh` | Creates/rotates the GitHub App secret the controller reads. Idempotent. |
 | `scc.yaml` | The `github-arc` SecurityContextConstraint and its ClusterRole. |
 | `values-kubernetes-mode.yaml` | **Live** Helm values for the runner scale set. |
+| `values-pat.yaml` | Helm values for the second, **PAT-authenticated** ARC instance (`arc-runners-pat`). See [PAT instance](#second-arc-instance-pat-authenticated). |
+| `create-pat-secret.sh` | Validates a GitHub PAT and stores it as the `arc-github-pat` Secret. |
 | `values-novolume.yaml` | Reference only — the `kubernetes-novolume` attempt that fails. Do not apply. |
 | `plain-deployment/` | Alternative: plain Kubernetes Deployment of runners, no ARC. See [below](#alternative-plain-deployment-no-arc). |
 | `.github/workflows/plain-smoke-test.yml` | Smoke test for the plain-Deployment runners (manual trigger). |
@@ -187,8 +189,12 @@ gitops/
     arc-runners.yaml              scale set chart 0.15.1 + values-kubernetes-mode.yaml
                                   + build-cache.yaml + SCC RoleBinding
     plain-runners.yaml            plain-deployment/ (kustomize)
-  manifests/arc-runners/
-    scc-rolebinding.yaml          declarative form of rebuild step 4
+    arc-system-pat.yaml           2nd controller, watches arc-runners-pat only (wave -1)
+    arc-runners-pat.yaml          PAT scale set + values-pat.yaml + cache + SCC binding
+  manifests/
+    arc-runners/                  SCC RoleBinding (declarative rebuild step 4)
+    arc-system-pat/               arc-runners-pat Namespace
+    arc-runners-pat/              SCC RoleBinding, cache PVC + hook template
 ```
 
 The apps use the same files as the manual instructions above
@@ -231,10 +237,12 @@ oc delete secret -n arc-runners -l owner=helm,name=arc-runners
 | Change | Edit |
 | --- | --- |
 | Runner scale set values | `values-kubernetes-mode.yaml` |
-| ARC chart version | `targetRevision` in `gitops/apps/arc-system.yaml` **and** `arc-runners.yaml` |
+| ARC chart version | `targetRevision` in **all four** ARC apps: `arc-system`, `arc-runners`, `arc-system-pat`, `arc-runners-pat` (CRDs come from `arc-system` only) |
 | Plain runner replicas, labels, scripts | `plain-deployment/` |
 | SCC | `scc.yaml` |
+| PAT instance values | `values-pat.yaml` |
 | Rotate the GitHub App key | still `./create-secret.sh` (not in git) |
+| Rotate the PAT | still `./create-pat-secret.sh` (not in git) |
 
 ```bash
 oc get applications.argoproj.io -n openshift-gitops   # SYNC/HEALTH per app
@@ -245,6 +253,58 @@ credentials (`create-deploy-secret.sh`), and the Spring Boot app itself, which
 its workflow deploys. Deleting an Application leaves its resources in place
 (no `resources-finalizer`), so removing a file from `gitops/apps/` cannot wipe
 the ARC CRDs and every runner with them.
+
+## Second ARC instance (PAT-authenticated)
+
+A fully separate ARC instance, authenticated with a GitHub **personal access
+token** instead of the GitHub App, in its own namespaces. It is managed only
+through GitOps; there are no manual Helm steps for it.
+
+| | App instance | PAT instance |
+| --- | --- | --- |
+| Controller | `arc-system` | `arc-system-pat` |
+| Runners / `runs-on` | `arc-runners` | `arc-runners-pat` |
+| Credentials | `arc-github-app` (`create-secret.sh`) | `arc-github-pat` (`create-pat-secret.sh`) |
+| Values | `values-kubernetes-mode.yaml` | `values-pat.yaml` |
+| Scaling | 2–20, warm pool | 0–10, scale from zero |
+| Build cache | `arc-build-cache` in `arc-runners` | its own `arc-build-cache` in `arc-runners-pat` |
+
+**Two controllers, one CRD set.** By default an ARC controller reconciles
+every AutoscalingRunnerSet in the cluster, so two would race over the same
+scale sets. Each is therefore pinned with `flags.watchSingleNamespace`:
+`arc-system` to `arc-runners`, and `arc-system-pat` to `arc-runners-pat`. Only
+`arc-system` installs the CRDs (`skipCrds: true` on the PAT controller), so
+keep both on the same chart version.
+
+**PAT permissions** (org-level scale set):
+
+- fine-grained: resource owner `oladapooloyede-org`, Organization →
+  **Self-hosted runners: Read and write**. The org may need to approve it.
+- classic: `admin:org`.
+
+PATs expire. When one does, the listener can no longer reach GitHub, so jobs
+for `arc-runners-pat` stay queued. That is the main trade-off against the
+App, whose tokens are minted automatically.
+
+**Install / rotate:** once Argo CD has created the `arc-runners-pat`
+namespace, run:
+
+```bash
+./create-pat-secret.sh            # prompts for the PAT (hidden input)
+```
+
+The script checks the PAT against the org's runners API before storing it,
+and never passes the token on a command line.
+
+**Use it:**
+
+```yaml
+jobs:
+  build:
+    runs-on: arc-runners-pat
+    container:
+      image: ubuntu:24.04       # required, as with arc-runners
+```
 
 ## Changing the configuration
 

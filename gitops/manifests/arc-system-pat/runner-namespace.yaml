@@ -1,0 +1,9 @@
+# Created by the controller app, not the runner app: with watchSingleNamespace
+# the controller chart puts a Role into arc-runners-pat, so the namespace has
+# to exist first.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-runners-pat
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"

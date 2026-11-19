@@ -1,0 +1,40 @@
+# PAT-authenticated runner scale set: runs-on: arc-runners-pat
+#
+# NOT managed here: the arc-github-pat Secret (holds the PAT). Create it with
+# ./create-pat-secret.sh. Until it exists the AutoscalingRunnerSet stays
+# Pending and this app reports Progressing.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-runners-pat
+  namespace: openshift-gitops
+spec:
+  project: default
+  sources:
+    - repoURL: ghcr.io/actions/actions-runner-controller-charts
+      chart: gha-runner-scale-set
+      targetRevision: 0.15.1
+      helm:
+        releaseName: arc-runners-pat
+        valueFiles:
+          - $values/values-pat.yaml
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      ref: values
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      path: gitops/manifests/arc-runners-pat
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: arc-runners-pat
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}
