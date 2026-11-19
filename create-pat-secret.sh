@@ -29,7 +29,7 @@ command -v oc >/dev/null 2>&1 || die "oc not found on PATH"
 command -v curl >/dev/null 2>&1 || die "curl not found on PATH"
 oc whoami >/dev/null 2>&1 || die "not logged in to a cluster -- run 'oc login' first"
 oc get namespace "$NAMESPACE" >/dev/null 2>&1 \
-  || die "namespace $NAMESPACE does not exist yet -- has Argo CD synced arc-system-pat?"
+  || die "namespace $NAMESPACE does not exist yet -- has Argo CD synced arc-runners-pat?"
 
 if [ -z "${GITHUB_PAT:-}" ]; then
   [ -t 0 ] || die "GITHUB_PAT is not set and stdin is not a terminal"

@@ -1,9 +1,9 @@
 # Second ARC instance, authenticated with a GitHub PAT instead of the App.
 #
-#   controller : arc-system-pat   (release arc-system-pat)
+#   controller : arc-system       (shared with arc-runners)
 #   runners    : arc-runners-pat  (release arc-runners-pat, runs-on label)
 #
-# Managed by GitOps (gitops/apps/arc-system-pat.yaml, arc-runners-pat.yaml).
+# Managed by GitOps (gitops/apps/arc-runners-pat.yaml).
 # The PAT Secret is not in git -- create it with ./create-pat-secret.sh.
 #
 # Same runner pod shape as values-kubernetes-mode.yaml: kubernetes container
@@ -29,9 +29,11 @@ containerMode:
         storage: 5Gi
 
 controllerServiceAccount:
-  # The PAT instance's own controller (watchSingleNamespace: arc-runners-pat).
-  name: arc-system-pat-gha-rs-controller
-  namespace: arc-system-pat
+  # The shared arc-system controller. The chart binds it to a manager Role in
+  # arc-runners-pat so it can read the PAT Secret; a wrong name here leaves
+  # EphemeralRunners created but no pods.
+  name: arc-system-gha-rs-controller
+  namespace: arc-system
 
 template:
   spec:

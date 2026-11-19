@@ -10,7 +10,7 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `create-secret.sh` | Creates/rotates the GitHub App secret the controller reads. Idempotent. |
 | `scc.yaml` | The `github-arc` SecurityContextConstraint and its ClusterRole. |
 | `values-kubernetes-mode.yaml` | **Live** Helm values for the runner scale set. |
-| `values-pat.yaml` | Helm values for the second, **PAT-authenticated** ARC instance (`arc-runners-pat`). See [PAT instance](#second-arc-instance-pat-authenticated). |
+| `values-pat.yaml` | Helm values for the second, **PAT-authenticated** scale set (`arc-runners-pat`), run by the shared `arc-system` controller. See [PAT scale set](#second-arc-scale-set-pat-authenticated). |
 | `create-pat-secret.sh` | Validates a GitHub PAT and stores it as the `arc-github-pat` Secret. |
 | `values-novolume.yaml` | Reference only — the `kubernetes-novolume` attempt that fails. Do not apply. |
 | `plain-deployment/` | Alternative: plain Kubernetes Deployment of runners, no ARC. See [below](#alternative-plain-deployment-no-arc). |
@@ -189,11 +189,10 @@ gitops/
     arc-runners.yaml              scale set chart 0.15.1 + values-kubernetes-mode.yaml
                                   + build-cache.yaml + SCC RoleBinding
     plain-runners.yaml            plain-deployment/ (kustomize)
-    arc-system-pat.yaml           2nd controller, watches arc-runners-pat only (wave -1)
     arc-runners-pat.yaml          PAT scale set + values-pat.yaml + cache + SCC binding
+                                  (reconciled by the same arc-system controller)
   manifests/
     arc-runners/                  SCC RoleBinding (declarative rebuild step 4)
-    arc-system-pat/               arc-runners-pat Namespace
     arc-runners-pat/              SCC RoleBinding, cache PVC + hook template
 ```
 
@@ -237,10 +236,10 @@ oc delete secret -n arc-runners -l owner=helm,name=arc-runners
 | Change | Edit |
 | --- | --- |
 | Runner scale set values | `values-kubernetes-mode.yaml` |
-| ARC chart version | `targetRevision` in **all four** ARC apps: `arc-system`, `arc-runners`, `arc-system-pat`, `arc-runners-pat` (CRDs come from `arc-system` only) |
+| ARC chart version | `targetRevision` in all three ARC apps: `arc-system`, `arc-runners`, `arc-runners-pat` |
 | Plain runner replicas, labels, scripts | `plain-deployment/` |
 | SCC | `scc.yaml` |
-| PAT instance values | `values-pat.yaml` |
+| PAT scale set values | `values-pat.yaml` |
 | Rotate the GitHub App key | still `./create-secret.sh` (not in git) |
 | Rotate the PAT | still `./create-pat-secret.sh` (not in git) |
 
@@ -254,27 +253,29 @@ its workflow deploys. Deleting an Application leaves its resources in place
 (no `resources-finalizer`), so removing a file from `gitops/apps/` cannot wipe
 the ARC CRDs and every runner with them.
 
-## Second ARC instance (PAT-authenticated)
+## Second ARC scale set (PAT-authenticated)
 
-A fully separate ARC instance, authenticated with a GitHub **personal access
-token** instead of the GitHub App, in its own namespaces. It is managed only
-through GitOps; there are no manual Helm steps for it.
+A second runner scale set, authenticated with a GitHub **personal access
+token** instead of the GitHub App, in its own namespace. It shares the
+`arc-system` controller with `arc-runners`, and is managed only through
+GitOps; there are no manual Helm steps for it.
 
-| | App instance | PAT instance |
+| | App scale set | PAT scale set |
 | --- | --- | --- |
-| Controller | `arc-system` | `arc-system-pat` |
+| Controller | `arc-system` | `arc-system` (shared) |
 | Runners / `runs-on` | `arc-runners` | `arc-runners-pat` |
 | Credentials | `arc-github-app` (`create-secret.sh`) | `arc-github-pat` (`create-pat-secret.sh`) |
 | Values | `values-kubernetes-mode.yaml` | `values-pat.yaml` |
 | Scaling | 2–20, warm pool | 0–10, scale from zero |
 | Build cache | `arc-build-cache` in `arc-runners` | its own `arc-build-cache` in `arc-runners-pat` |
 
-**Two controllers, one CRD set.** By default an ARC controller reconciles
-every AutoscalingRunnerSet in the cluster, so two would race over the same
-scale sets. Each is therefore pinned with `flags.watchSingleNamespace`:
-`arc-system` to `arc-runners`, and `arc-system-pat` to `arc-runners-pat`. Only
-`arc-system` installs the CRDs (`skipCrds: true` on the PAT controller), so
-keep both on the same chart version.
+**One controller, many scale sets.** `arc-system` has no
+`watchSingleNamespace`, so it reconciles every AutoscalingRunnerSet in the
+cluster. Each scale set brings its own credentials Secret. The runner chart
+binds the controller's ServiceAccount (`controllerServiceAccount` in the
+values file) to a manager Role in that namespace, so the controller can read
+it. Adding a third scale set takes only another values file and app; no new
+controller is needed.
 
 **PAT permissions** (org-level scale set):
 

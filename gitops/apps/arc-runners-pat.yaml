@@ -1,4 +1,5 @@
 # PAT-authenticated runner scale set: runs-on: arc-runners-pat
+# Reconciled by the shared arc-system controller (see arc-system.yaml).
 #
 # NOT managed here: the arc-github-pat Secret (holds the PAT). Create it with
 # ./create-pat-secret.sh. Until it exists the AutoscalingRunnerSet stays

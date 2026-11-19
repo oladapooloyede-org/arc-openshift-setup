@@ -21,10 +21,10 @@ spec:
           # Must equal controllerServiceAccount.name in
           # values-kubernetes-mode.yaml.
           name: arc-system-gha-rs-controller
-        flags:
-          # Only reconcile the App-authenticated scale set. Without this the
-          # controller also grabs arc-runners-pat and races arc-system-pat.
-          watchSingleNamespace: arc-runners
+        # No flags.watchSingleNamespace: this one controller reconciles every
+        # runner scale set in the cluster -- arc-runners (GitHub App) and
+        # arc-runners-pat (PAT). Do not add a second ARC controller without
+        # pinning both to single namespaces, or they race.
   destination:
     server: https://kubernetes.default.svc
     namespace: arc-system
