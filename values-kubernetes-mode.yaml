@@ -19,7 +19,7 @@ githubConfigSecret: arc-github-app
 # destroyed -- but the listener immediately replaces them, so this many idle
 # pods (with their CephFS PVCs already bound) are always waiting. That removes
 # the ~20s cold start of pod scheduling + Immediate-binding volume provisioning.
-minRunners: 2
+minRunners: 0
 maxRunners: 20
 
 containerMode:
