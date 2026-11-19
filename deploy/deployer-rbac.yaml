@@ -1,0 +1,44 @@
+# Target namespace for the Spring Boot hello app, plus a ServiceAccount the
+# workflow logs in as. Its rights are limited to this namespace.
+#
+#   oc apply -f deploy/deployer-rbac.yaml
+#
+# Then store the token and API URL as GitHub Actions secrets:
+#   OPENSHIFT_SERVER  oc whoami --show-server
+#   OPENSHIFT_TOKEN   oc get secret github-deployer-token -n hello-app \
+#                       -o jsonpath='{.data.token}' | base64 -d
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hello-app
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: github-deployer
+  namespace: hello-app
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: github-deployer-edit
+  namespace: hello-app
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - kind: ServiceAccount
+    name: github-deployer
+    namespace: hello-app
+---
+# Long-lived token. Delete and re-apply this Secret to rotate it.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: github-deployer-token
+  namespace: hello-app
+  annotations:
+    kubernetes.io/service-account.name: github-deployer
+type: kubernetes.io/service-account-token

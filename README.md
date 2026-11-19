@@ -14,6 +14,10 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `plain-deployment/` | Alternative: plain Kubernetes Deployment of runners, no ARC. See [below](#alternative-plain-deployment-no-arc). |
 | `.github/workflows/plain-smoke-test.yml` | Smoke test for the plain-Deployment runners (manual trigger). |
 | `.github/workflows/arc-smoke-test.yml` | Reference only — earlier two-stage smoke test, kept for comparison. |
+| `build-cache.yaml` | Persistent `arc-build-cache` PVC plus the container hook template that mounts it at `/cache` in every workflow pod. |
+| `.github/workflows/springboot-hello.yml` | Builds, tests and deploys `springboot-hello/` to the `hello-app` namespace. Maven repo cached on `/cache`. |
+| `springboot-hello/` | Spring Boot hello-world app (Java 21, Maven). |
+| `deploy/` | Deployer ServiceAccount/RBAC, BuildConfig/Service/Route, Deployment template, and Dockerfile for the hello app. |
 
 The validation workflow that actually exercises the runners lives in a separate
 repo: [oladapooloyede-org/arc-runner-test](https://github.com/oladapooloyede-org/arc-runner-test).
@@ -99,13 +103,61 @@ Easy to forget, and the failure is opaque: without the secret the controller
 cannot register the scale set with GitHub, so the `AutoscalingRunnerSet` sits
 in `Pending` with no listener and no events.
 
-**6. Verify:**
+**6. Persistent build cache** (before the runner pods need it — runner pods
+cannot start if the `arc-hook-template` ConfigMap is missing, so if step 3 ran
+first they stay in `ContainerCreating` until this is applied):
+
+```bash
+oc apply -f build-cache.yaml
+```
+
+**7. Verify:**
 
 ```bash
 oc get autoscalingrunnerset -n arc-runners   # PHASE should be Running
 oc get pods -n arc-system                    # controller + listener pods
 oc get pods -n arc-runners                   # minRunners warm pods
 ```
+
+## Spring Boot hello-world workflow
+
+`.github/workflows/springboot-hello.yml` runs on `arc-runners` in two jobs:
+
+1. **build** (`maven:3.9-eclipse-temurin-21`): `mvn verify` with
+   `-Dmaven.repo.local=/cache/m2/repository`, then uploads `app.jar`.
+2. **deploy** (`quay.io/openshift/origin-cli`, `main` only): applies
+   `deploy/hello-app.yaml`, runs a binary Docker build on the cluster (the
+   runner has no Docker daemon), rolls out the Deployment pinned to the new
+   image digest, and curls the Route.
+
+**Caching.** Runner work volumes are deleted with their runner after every job,
+so the cache lives on a separate PVC (`arc-build-cache`, RWX CephFS). The
+runner reads `ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE`, and the container hook
+merges that template into every workflow pod it creates, mounting the PVC at
+`/cache`. `container.volumes` in a workflow file does not do this in
+`kubernetes` mode. The first run downloads all dependencies; later runs reuse
+them. The build logs the cache size before and after so you can see the reuse.
+`springboot-hello/.mvn/maven.config` enables Maven's file locking because
+concurrent jobs share the same volume.
+
+**One-time setup:**
+
+```bash
+oc apply -f build-cache.yaml        # if not done during rebuild
+helm upgrade arc-runners -n arc-runners -f values-kubernetes-mode.yaml \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+oc apply -f deploy/deployer-rbac.yaml
+```
+
+Then add repository (or org) secrets:
+
+| Secret | Value |
+| --- | --- |
+| `OPENSHIFT_SERVER` | `oc whoami --show-server` |
+| `OPENSHIFT_TOKEN` | `oc get secret github-deployer-token -n hello-app -o jsonpath='{.data.token}' \| base64 -d` |
+
+To clear the cache, wait until no jobs are running, then
+`oc delete pvc arc-build-cache -n arc-runners && oc apply -f build-cache.yaml`.
 
 ## Changing the configuration
 

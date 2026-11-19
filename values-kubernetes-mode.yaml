@@ -33,13 +33,13 @@ containerMode:
 
 controllerServiceAccount:
   # NOTE the -1 suffix. The controller Deployment is named
-  # arc-system-gha-rs-controller but it RUNS AS arc-system-gha-rs-controller-1.
+  # arc-system-gha-rs-controller but it RUNS AS arc-system-gha-rs-controller.
   # This value is what the runner chart puts in the arc-runners-gha-rs-manager
   # RoleBinding subject; get it wrong and the controller cannot read secrets in
   # this namespace, so EphemeralRunners are created but pods never are.
   # Verify with:
   #   oc get deploy -n arc-system -o jsonpath='{.items[*].spec.template.spec.serviceAccountName}'
-  name: arc-system-gha-rs-controller-1
+  name: arc-system-gha-rs-controller
   namespace: arc-system
 
 template:
@@ -58,3 +58,18 @@ template:
           runAsNonRoot: true
           runAsUser: 1001
           runAsGroup: 123
+        # Hook extension: merges workflow-pod.yaml into every workflow pod the
+        # container hook creates, mounting the persistent arc-build-cache PVC
+        # at /cache. See build-cache.yaml. The chart still adds its own hook
+        # env vars and the work volume alongside these.
+        env:
+          - name: ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE
+            value: /home/runner/pod-templates/workflow-pod.yaml
+        volumeMounts:
+          - name: hook-template
+            mountPath: /home/runner/pod-templates
+            readOnly: true
+    volumes:
+      - name: hook-template
+        configMap:
+          name: arc-hook-template

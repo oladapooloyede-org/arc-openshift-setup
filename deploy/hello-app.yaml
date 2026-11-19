@@ -1,0 +1,57 @@
+# Static resources for the hello app. Safe to re-apply on every run.
+# The Deployment is separate (hello-deployment.yaml) because its image is
+# filled in per run with the digest of the image that run just built.
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: hello
+  labels: {app: hello}
+---
+# Binary Docker build: the workflow uploads a directory holding the Dockerfile
+# and app.jar, and the cluster's build pod runs it. No Docker daemon is needed
+# on the runner (there isn't one).
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: hello
+  labels: {app: hello}
+spec:
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy: {}
+  output:
+    to:
+      kind: ImageStreamTag
+      name: hello:latest
+  successfulBuildsHistoryLimit: 3
+  failedBuildsHistoryLimit: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello
+  labels: {app: hello}
+spec:
+  selector: {app: hello}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: hello
+  labels: {app: hello}
+spec:
+  to:
+    kind: Service
+    name: hello
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

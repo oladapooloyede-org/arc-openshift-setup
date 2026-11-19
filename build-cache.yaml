@@ -1,0 +1,48 @@
+# Persistent build cache shared by every workflow pod in arc-runners.
+#
+# Runners are ephemeral: each runner's work PVC is deleted after its one job,
+# so anything written there (e.g. ~/.m2) is lost. This PVC is NOT owned by a
+# runner, so it outlives them. The container hook template below mounts it at
+# /cache in every hook-created workflow pod.
+#
+# RWX on CephFS so concurrent jobs on different nodes can mount it together.
+# Concurrent writers are the workflow's problem to handle -- the Spring Boot
+# build uses Maven's file-lock sync context for that.
+#
+# Apply BEFORE the helm upgrade that references arc-hook-template; a runner
+# pod whose configMap volume is missing sits in ContainerCreating:
+#   oc apply -f build-cache.yaml
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: arc-build-cache
+  namespace: arc-runners
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ocs-external-storagecluster-cephfs
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Container hook extension template. The runner reads it from the path in
+# ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE (set in values-kubernetes-mode.yaml)
+# and merges it into every workflow pod the hook creates. The container named
+# "$job" is merged into the job container; image/command/args are ignored.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: arc-hook-template
+  namespace: arc-runners
+data:
+  workflow-pod.yaml: |
+    spec:
+      containers:
+        - name: $job
+          volumeMounts:
+            - name: build-cache
+              mountPath: /cache
+      volumes:
+        - name: build-cache
+          persistentVolumeClaim:
+            claimName: arc-build-cache
