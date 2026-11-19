@@ -6,7 +6,7 @@
 # Both jobs declare `container:` because the scale set runs with
 # ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true -- a job without one is rejected
 # with "Jobs without a job container are forbidden on this runner".
-name: ARC Smoke Test
+name: ARC Smoke Test PAT
 
 on:
   workflow_dispatch:
