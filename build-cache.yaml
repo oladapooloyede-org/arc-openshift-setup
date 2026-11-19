@@ -18,6 +18,9 @@ kind: PersistentVolumeClaim
 metadata:
   name: arc-build-cache
   namespace: arc-runners
+  annotations:
+    # Argo CD: create before the runner scale set (gitops/apps/arc-runners.yaml).
+    argocd.argoproj.io/sync-wave: "-1"
 spec:
   accessModes: ["ReadWriteMany"]
   storageClassName: ocs-external-storagecluster-cephfs
@@ -34,6 +37,8 @@ kind: ConfigMap
 metadata:
   name: arc-hook-template
   namespace: arc-runners
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
 data:
   workflow-pod.yaml: |
     spec:

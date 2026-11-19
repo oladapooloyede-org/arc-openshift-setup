@@ -18,6 +18,7 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `.github/workflows/springboot-hello.yml` | Builds, tests and deploys `springboot-hello/` to the `hello-app` namespace. Maven repo cached on `/cache`. |
 | `springboot-hello/` | Spring Boot hello-world app (Java 21, Maven). |
 | `create-deploy-secret.sh` | Creates the hello-app deployer ServiceAccount and stores its token, API URL and CA as GitHub secrets. |
+| `gitops/` | Argo CD (OpenShift GitOps) management of both ARC and the plain Deployment. See [GitOps installation](#gitops-installation). |
 | `deploy/` | Deployer ServiceAccount/RBAC, BuildConfig/Service/Route, Deployment template, and Dockerfile for the hello app. |
 
 The validation workflow that actually exercises the runners lives in a separate
@@ -165,6 +166,85 @@ workflow verifies TLS against it instead of skipping verification.
 
 To clear the cache, wait until no jobs are running, then
 `oc delete pvc arc-build-cache -n arc-runners && oc apply -f build-cache.yaml`.
+
+## GitOps installation
+
+`gitops/` puts both runner setups under OpenShift GitOps (Argo CD). After the
+one-time bootstrap, git is the source of truth: anything merged to `main` is
+synced to the cluster, and manual drift is reverted (`selfHeal`).
+
+```
+gitops/
+  bootstrap.sh                    one-time setup, idempotent
+  bootstrap/
+    gitops-operator.yaml          OpenShift GitOps operator (channel latest)
+    argocd-cluster-admin.yaml     lets Argo CD create SCCs, CRDs, namespaces
+    ghcr-helm-repo.yaml           ARC charts as an OCI Helm repo
+    root-app.yaml                 app of apps -> gitops/apps/
+  apps/
+    cluster-config.yaml           scc.yaml                          (wave -2)
+    arc-system.yaml               controller chart 0.15.1           (wave -1)
+    arc-runners.yaml              scale set chart 0.15.1 + values-kubernetes-mode.yaml
+                                  + build-cache.yaml + SCC RoleBinding
+    plain-runners.yaml            plain-deployment/ (kustomize)
+  manifests/arc-runners/
+    scc-rolebinding.yaml          declarative form of rebuild step 4
+```
+
+The apps use the same files as the manual instructions above
+(`values-kubernetes-mode.yaml`, `build-cache.yaml`, `scc.yaml`,
+`plain-deployment/`), so there is one copy of each configuration.
+
+**Install** (cluster-admin, `gh` with admin on this repo):
+
+```bash
+gitops/bootstrap.sh
+# or: PRIVATE_KEY=/path/to/app.pem gitops/bootstrap.sh
+```
+
+It installs the operator, switches Argo CD to annotation tracking, adds a
+**read-only deploy key** to this repo (the repo is private), applies the root
+app, then runs `create-secret.sh` for `arc-runners` and `gh-runners` if the
+`arc-github-app` Secret is missing. That Secret holds the App private key, so it
+is the one piece that never goes into git.
+
+**Annotation tracking is required.** ARC copies the scale set's labels onto the
+runner pods and EphemeralRunnerSets it creates. With Argo CD's label tracking
+those look like stray members of the `arc-runners` app and get pruned, killing
+runners mid-job. `bootstrap.sh` sets `resourceTrackingMethod: annotation`.
+
+**Taking over the existing Helm installs.** Argo CD renders the same charts
+and values, and the result matches the live Helm manifests exactly, so the
+first sync adopts the resources without changing them. Afterwards, delete the
+Helm release records so nobody runs `helm upgrade` against Argo CD. Use
+`oc delete secret`, **not** `helm uninstall`, which would delete the
+resources:
+
+```bash
+oc delete secret -n arc-system  -l owner=helm,name=arc-system
+oc delete secret -n arc-runners -l owner=helm,name=arc-runners
+```
+
+**Day 2 under GitOps.** Edit the file and merge to `main`; do not use
+`helm upgrade`, `oc apply` or `oc scale`, which `selfHeal` reverts:
+
+| Change | Edit |
+| --- | --- |
+| Runner scale set values | `values-kubernetes-mode.yaml` |
+| ARC chart version | `targetRevision` in `gitops/apps/arc-system.yaml` **and** `arc-runners.yaml` |
+| Plain runner replicas, labels, scripts | `plain-deployment/` |
+| SCC | `scc.yaml` |
+| Rotate the GitHub App key | still `./create-secret.sh` (not in git) |
+
+```bash
+oc get applications.argoproj.io -n openshift-gitops   # SYNC/HEALTH per app
+```
+
+Not managed by GitOps: the `arc-github-app` Secrets, the hello-app deployer
+credentials (`create-deploy-secret.sh`), and the Spring Boot app itself, which
+its workflow deploys. Deleting an Application leaves its resources in place
+(no `resources-finalizer`), so removing a file from `gitops/apps/` cannot wipe
+the ARC CRDs and every runner with them.
 
 ## Changing the configuration
 
