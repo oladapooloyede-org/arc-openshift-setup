@@ -17,6 +17,7 @@ ephemeral runners for `oladapooloyede-org` on OpenShift.
 | `build-cache.yaml` | Persistent `arc-build-cache` PVC plus the container hook template that mounts it at `/cache` in every workflow pod. |
 | `.github/workflows/springboot-hello.yml` | Builds, tests and deploys `springboot-hello/` to the `hello-app` namespace. Maven repo cached on `/cache`. |
 | `springboot-hello/` | Spring Boot hello-world app (Java 21, Maven). |
+| `create-deploy-secret.sh` | Creates the hello-app deployer ServiceAccount and stores its token, API URL and CA as GitHub secrets. |
 | `deploy/` | Deployer ServiceAccount/RBAC, BuildConfig/Service/Route, Deployment template, and Dockerfile for the hello app. |
 
 The validation workflow that actually exercises the runners lives in a separate
@@ -144,17 +145,23 @@ concurrent jobs share the same volume.
 
 ```bash
 oc apply -f build-cache.yaml        # if not done during rebuild
-helm upgrade arc-runners -n arc-runners -f values-kubernetes-mode.yaml \
+helm upgrade arc-runners -n arc-runners --version 0.15.1 -f values-kubernetes-mode.yaml \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
-oc apply -f deploy/deployer-rbac.yaml
 ```
 
-Then add repository (or org) secrets:
+Then create the deployer credentials and store them as repo secrets
+(`OPENSHIFT_SERVER`, `OPENSHIFT_TOKEN`, `OPENSHIFT_CA`) in one step:
 
-| Secret | Value |
-| --- | --- |
-| `OPENSHIFT_SERVER` | `oc whoami --show-server` |
-| `OPENSHIFT_TOKEN` | `oc get secret github-deployer-token -n hello-app -o jsonpath='{.data.token}' \| base64 -d` |
+```bash
+./create-deploy-secret.sh
+```
+
+The token belongs to the `github-deployer` ServiceAccount in `hello-app` and
+does not expire. Re-run the script only when the cluster is rebuilt, or with
+`ROTATE=1` to invalidate the old token and issue a new one. Before saving
+anything, it checks that the token and CA work for login. `OPENSHIFT_CA` is
+required because the API certificate is self-signed by the cluster; the
+workflow verifies TLS against it instead of skipping verification.
 
 To clear the cache, wait until no jobs are running, then
 `oc delete pvc arc-build-cache -n arc-runners && oc apply -f build-cache.yaml`.
