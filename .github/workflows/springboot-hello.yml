@@ -45,8 +45,13 @@ jobs:
 
       - name: Check cache volume
         run: |
-          if [ ! -d /cache ] || [ ! -w /cache ]; then
-            echo "::error::/cache is not mounted or not writable. Apply build-cache.yaml and helm upgrade with values-kubernetes-mode.yaml."
+          if [ ! -d /cache ]; then
+            echo "::error::/cache is not mounted. Apply build-cache.yaml, then helm upgrade arc-runners with values-kubernetes-mode.yaml (see README)."
+            exit 1
+          fi
+          if [ ! -w /cache ]; then
+            echo "::error::/cache is mounted but not writable by uid $(id -u). Check ownership/mode of the arc-build-cache volume root."
+            ls -ld /cache
             exit 1
           fi
           mkdir -p "$MAVEN_REPO"
@@ -95,12 +100,18 @@ jobs:
         env:
           OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
           OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+          OPENSHIFT_CA: ${{ secrets.OPENSHIFT_CA }}
         run: |
-          if [ -z "$OPENSHIFT_SERVER" ] || [ -z "$OPENSHIFT_TOKEN" ]; then
-            echo "::error::OPENSHIFT_SERVER and OPENSHIFT_TOKEN secrets are required. See deploy/deployer-rbac.yaml."
+          if [ -z "$OPENSHIFT_SERVER" ] || [ -z "$OPENSHIFT_TOKEN" ] || [ -z "$OPENSHIFT_CA" ]; then
+            echo "::error::OPENSHIFT_SERVER, OPENSHIFT_TOKEN and OPENSHIFT_CA secrets are required. Run ./create-deploy-secret.sh."
             exit 1
           fi
-          oc login --server="$OPENSHIFT_SERVER" --token="$OPENSHIFT_TOKEN" >/dev/null
+          # The API certificate is self-signed by the cluster, so verify it
+          # against the stored CA instead of skipping TLS verification.
+          CA_FILE="$(mktemp)"
+          printf '%s\n' "$OPENSHIFT_CA" > "$CA_FILE"
+          oc login --server="$OPENSHIFT_SERVER" --token="$OPENSHIFT_TOKEN" \
+            --certificate-authority="$CA_FILE" >/dev/null
           oc project "$NAMESPACE"
 
       - name: Apply static resources
