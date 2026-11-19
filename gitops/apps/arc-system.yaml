@@ -1,0 +1,38 @@
+# ARC controller (Helm chart, rendered by Argo CD -- no Helm release exists).
+# helm.releaseName stays "arc-system" so resource names (and the controller
+# ServiceAccount the runner chart binds to) match the original Helm install.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-system
+  namespace: openshift-gitops
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: ghcr.io/actions/actions-runner-controller-charts
+    chart: gha-runner-scale-set-controller
+    targetRevision: 0.15.1
+    helm:
+      releaseName: arc-system
+      valuesObject:
+        serviceAccount:
+          # Must equal controllerServiceAccount.name in
+          # values-kubernetes-mode.yaml.
+          name: arc-system-gha-rs-controller
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: arc-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # The ARC CRDs exceed the 256KiB last-applied-configuration annotation
+      # that client-side apply needs.
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}

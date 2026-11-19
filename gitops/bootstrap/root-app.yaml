@@ -1,0 +1,23 @@
+# App of apps. Everything under gitops/apps/ is an Application; adding or
+# removing a file there adds or removes an app.
+#
+# The git repo is private: bootstrap.sh registers a read-only deploy key as
+# the repository credential before applying this.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-root
+  namespace: openshift-gitops
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+    targetRevision: main
+    path: gitops/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openshift-gitops
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

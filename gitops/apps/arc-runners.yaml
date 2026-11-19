@@ -1,0 +1,53 @@
+# ARC runner scale set plus everything it depends on in arc-runners:
+#   1. the gha-runner-scale-set chart, with values-kubernetes-mode.yaml
+#      from this repo (the same file the Helm instructions use)
+#   2. build-cache.yaml -- cache PVC + container hook template ConfigMap
+#   3. the SCC RoleBinding for the runner ServiceAccount
+#
+# The Application name must stay "arc-runners": it is the Helm release name,
+# which is the runs-on label.
+#
+# NOT managed here: the arc-github-app Secret (it holds the App private key).
+# Create it with ./create-secret.sh.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-runners
+  namespace: openshift-gitops
+spec:
+  project: default
+  sources:
+    - repoURL: ghcr.io/actions/actions-runner-controller-charts
+      chart: gha-runner-scale-set
+      targetRevision: 0.15.1
+      helm:
+        releaseName: arc-runners
+        valueFiles:
+          - $values/values-kubernetes-mode.yaml
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      ref: values
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      path: .
+      directory:
+        include: build-cache.yaml
+    - repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+      targetRevision: main
+      path: gitops/manifests/arc-runners
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: arc-runners
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      # On a fresh cluster the AutoscalingRunnerSet CRD arrives with
+      # arc-system; skip dry-run instead of failing before it exists.
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}

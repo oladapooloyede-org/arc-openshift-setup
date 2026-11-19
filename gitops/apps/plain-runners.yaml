@@ -1,0 +1,32 @@
+# Plain-Deployment runners (no ARC). Renders plain-deployment/ with kustomize,
+# exactly as `oc apply -k plain-deployment/` does.
+#
+# NOT managed here: the arc-github-app Secret in gh-runners. Create it with
+#   NAMESPACE=gh-runners WAIT_FOR_ARS=0 ./create-secret.sh
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: plain-runners
+  namespace: openshift-gitops
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+    targetRevision: main
+    path: plain-deployment
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gh-runners
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}
+  # `oc scale` would be reverted by selfHeal; change replicas in
+  # plain-deployment/deployment.yaml instead. To allow manual scaling, add:
+  # ignoreDifferences:
+  #   - group: apps
+  #     kind: Deployment
+  #     jsonPointers: [/spec/replicas]

@@ -1,0 +1,20 @@
+# Declarative form of README rebuild step 4:
+#   oc policy add-role-to-user system:openshift:scc:github-arc \
+#     -z arc-runners-gha-rs-kube-mode -n arc-runners
+# Same name as the binding that command creates, so Argo CD adopts it.
+# Wave -1: in place before the chart's runner pods are admitted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system:openshift:scc:github-arc
+  namespace: arc-runners
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:github-arc
+subjects:
+  - kind: ServiceAccount
+    name: arc-runners-gha-rs-kube-mode
+    namespace: arc-runners

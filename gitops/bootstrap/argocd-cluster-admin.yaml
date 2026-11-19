@@ -1,0 +1,18 @@
+# The default openshift-gitops Argo CD instance cannot create cluster-scoped
+# resources out of the box. These apps need to: the github-arc SCC and its
+# ClusterRole, the ARC CRDs, the controller's ClusterRoles, and namespaces.
+#
+# cluster-admin is the broad option. Narrow it if this Argo CD instance is
+# shared with tenants you do not trust with these repos.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openshift-gitops-cluster-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: openshift-gitops-argocd-application-controller
+    namespace: openshift-gitops

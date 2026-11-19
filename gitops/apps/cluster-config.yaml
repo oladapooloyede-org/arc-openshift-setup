@@ -1,0 +1,26 @@
+# The github-arc SCC and its "use" ClusterRole, shared by ARC and the plain
+# Deployment. Wave -2 so it is created before either runner app.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: arc-cluster-config
+  namespace: openshift-gitops
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:oladapooloyede-org/arc-openshift-setup.git
+    targetRevision: main
+    path: .
+    directory:
+      include: scc.yaml
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff: {duration: 15s, factor: 2, maxDuration: 5m}

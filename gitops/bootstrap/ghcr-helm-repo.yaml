@@ -1,0 +1,15 @@
+# Registers the public ARC chart registry as an OCI Helm repository so the
+# arc-system and arc-runners Applications can pull charts from it.
+# No credentials -- the charts are public.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repo-ghcr-arc-charts
+  namespace: openshift-gitops
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  name: arc-charts
+  type: helm
+  enableOCI: "true"
+  url: ghcr.io/actions/actions-runner-controller-charts
