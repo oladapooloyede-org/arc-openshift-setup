@@ -108,6 +108,11 @@ jobs:
           fi
           # The API certificate is self-signed by the cluster, so verify it
           # against the stored CA instead of skipping TLS verification.
+          # The image points KUBECONFIG at /.kube/config, which uid 1001 (pinned
+          # by the SCC) cannot create. Use the job's temp dir for this and all
+          # later steps.
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
           CA_FILE="$(mktemp)"
           printf '%s\n' "$OPENSHIFT_CA" > "$CA_FILE"
           oc login --server="$OPENSHIFT_SERVER" --token="$OPENSHIFT_TOKEN" \
